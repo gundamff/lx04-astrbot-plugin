@@ -1,0 +1,49 @@
+# Python / pytest
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configs & secrets (never commit tokens, cookies, or local configs)
+config/*.local.toml
+config/*.local.json
+config/secrets.*
+*.env
+.env
+.env.*
+!.env.example
+
+# Logs, audio caches, APKs, and archives
+logs/
+*.log
+audio_cache/
+*.wav
+*.mp3
+*.ogg
+*.aiff
+*.pcm
+*.apk
+*.apks
+*.jar
+*.zip
+*.rar
+*.7z
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini

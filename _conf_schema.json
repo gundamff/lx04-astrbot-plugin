@@ -1,0 +1,32 @@
+{
+  "speaker_web_url": {
+    "description": "lx04-onebot 音箱/PC Web API 地址（例如 http://127.0.0.1:8765 或 http://<宿主机IP>:8765）",
+    "type": "string",
+    "default": "http://127.0.0.1:8765"
+  },
+  "astrbot_webui_url": {
+    "description": "AstrBot 本机管理 WebUI 地址（仅用于连通探测，不含密钥）",
+    "type": "string",
+    "default": "http://127.0.0.1:6185"
+  },
+  "onebot_probe_url": {
+    "description": "AstrBot OneBot v11 (aiocqhttp) 端口探测地址",
+    "type": "string",
+    "default": "http://127.0.0.1:6199/"
+  },
+  "tts_chunk_chars": {
+    "description": "面向音箱 TTS 播报时的单段目标字数上限",
+    "type": "int",
+    "default": 80
+  },
+  "sync_orb_state": {
+    "description": "是否允许通过 POST /api/orb/state 向 lx04-onebot 推送表情球状态提示（默认关闭）",
+    "type": "bool",
+    "default": false
+  },
+  "custom_commands": {
+    "description": "自定义语音/文本伴随指令提示列表",
+    "type": "list",
+    "default": ["状态", "切换表情"]
+  }
+}
