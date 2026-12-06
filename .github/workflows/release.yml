@@ -60,8 +60,9 @@ jobs:
             --exclude='dist' \
             --exclude='*.local.toml' \
             ./ "dist/stage/${NAME}/"
-          cd dist
-          zip -qr "${NAME}-${TAG}.zip" "${NAME}"
+          cd dist/stage
+          zip -qr "../${NAME}-${TAG}.zip" "${NAME}"
+          cd ..
           SIZE=$(stat -c%s "${NAME}-${TAG}.zip")
           echo "archive size: ${SIZE} bytes"
           if [ "$SIZE" -gt 16777216 ]; then
