@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.3.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and verify
+        id: ver
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          META=$(grep -E '^version:' metadata.yaml | head -n1 | sed -E 's/^version:[[:space:]]*//' | tr -d '"'"'"' ')
+          echo "tag=$TAG"
+          echo "metadata=$META"
+          if [ "$META" != "$TAG" ]; then
+            echo "::error::metadata.yaml version ($META) does not match tag ($TAG). Bump version before tagging."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Python syntax check
+        run: |
+          set -euo pipefail
+          python3 -m compileall -q main.py adapter.py
+          echo "syntax ok"
+
+      - name: Build plugin archive
+        run: |
+          set -euo pipefail
+          NAME="lx04-astrbot-plugin"
+          TAG="${{ steps.ver.outputs.tag }}"
+          mkdir -p dist/stage
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='tests' \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='dist' \
+            --exclude='*.local.toml' \
+            ./ "dist/stage/${NAME}/"
+          cd dist
+          zip -qr "${NAME}-${TAG}.zip" "${NAME}"
+          SIZE=$(stat -c%s "${NAME}-${TAG}.zip")
+          echo "archive size: ${SIZE} bytes"
+          if [ "$SIZE" -gt 16777216 ]; then
+            echo "::error::Archive exceeds the 16MB plugin market limit."
+            exit 1
+          fi
+          unzip -l "${NAME}-${TAG}.zip" | head -n 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          files: dist/*.zip
+          generate_release_notes: true
+          body: |
+            ## 安装方式
+
+            **手动安装**：下载下方 zip，在 AstrBot WebUI → 插件 → 安装插件 → 上传文件。
+
+            **插件市场**：在 AstrBot 插件市场搜索 `LX04` 安装。
+
+            ## 说明
+
+            - 依赖：无。纯标准库，不需要 `pip install`。
+            - 配置项在 AstrBot WebUI 插件配置页，默认值可直接使用。
+            - 音箱 APK 主动播报接口默认 `http://127.0.0.1:8876`，请按实际音箱 IP 修改。
+
+            ## 变更
+
+            见下方自动生成的提交列表。

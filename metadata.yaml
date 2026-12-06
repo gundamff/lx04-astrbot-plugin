@@ -2,7 +2,7 @@ name: lx04-astrbot-plugin
 display_name: LX04-OneBot AstrBot 伴随插件
 desc: 面向小米小爱触屏音箱 LX04（lx04-onebot）的 AstrBot 独立伴随插件（原型阶段）：内置 4寸横屏语音终端系统提示词与技能、音箱 APK :8876 主动播报/表情球指令、回复表情提示、TTS 分段与连通探测。
 short_desc: LX04-OneBot 音箱 AstrBot 伴随插件（原型）
-version: v0.3.0
+version: v0.3.1
 author: gundamff
 repo: https://github.com/gundamff/lx04-astrbot-plugin
 support_platforms:

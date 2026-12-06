@@ -2,7 +2,7 @@
   "plugin_id": "astrbot-companion",
   "name": "AstrBot 伴随插件",
   "platform": "astrbot",
-  "version": "0.3.0-prototype",
+  "version": "0.3.1-prototype",
   "description": "面向 AstrBot 的独立伴随插件（内置 4寸音箱语音系统提示词与技能、音箱 APK :8876 主动播报客户端、表情事件联动、分段播报提示、音箱与 PC 连通探测）；各模型与平台密钥留在 AstrBot 或本地忽略配置。",
   "supported_targets": ["pc", "speaker"],
   "default_target": "pc",
