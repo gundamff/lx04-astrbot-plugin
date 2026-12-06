@@ -1,7 +1,15 @@
 # 复制为 config/astrbot-companion.local.toml（已被 .gitignore 忽略）后按需修改。
 # 严禁在本文件或仓库中写入任何 API Key、Token、Cookie 或密码。
 
+# 音箱端 APK（老爱桌面）局域网公开接口（对外主动播报 / 拉起表情球主入口，默认端口 8876）
+speaker_apk_base_url = "http://127.0.0.1:8876"
+
+# 是否启用内置 LX04 4寸横屏语音终端系统提示词
+enable_speaker_system_prompt = true
+
+# 宿主机 lx04-onebot Web 探测地址（:8765 / :8875 仅用于 /api/orb 探测与兼容推送，非对外主动播报入口）
 speaker_web_url = "http://127.0.0.1:8765"
+
 astrbot_webui_url = "http://127.0.0.1:6185"
 onebot_probe_url = "http://127.0.0.1:6199/"
 tts_chunk_chars = 80

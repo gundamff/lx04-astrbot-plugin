@@ -1,6 +1,16 @@
 {
+  "speaker_apk_base_url": {
+    "description": "LX04 音箱端 APK（老爱桌面）局域网主动播报接口地址（例如 http://<音箱IP>:8876，提供 /v1/health、/v1/show-orb、/v1/speak、/v1/stop；宿主机 :8875 仅作内部协助，不作为对外主动播报入口）",
+    "type": "string",
+    "default": "http://127.0.0.1:8876"
+  },
+  "enable_speaker_system_prompt": {
+    "description": "是否启用内置 LX04 4寸横屏语音终端系统提示词（短句优先、避免复杂 Markdown、配合语音播报与字幕）",
+    "type": "bool",
+    "default": true
+  },
   "speaker_web_url": {
-    "description": "lx04-onebot 音箱/PC Web API 地址（例如 http://127.0.0.1:8765 或 http://<宿主机IP>:8765）",
+    "description": "宿主机 lx04-onebot Web 探测 / 兼容表情球状态地址（如 http://127.0.0.1:8765 或 http://<宿主机IP>:8875，仅用于 /api/orb 探测与可选兼容推送，非对外主动播报入口）",
     "type": "string",
     "default": "http://127.0.0.1:8765"
   },
@@ -20,7 +30,7 @@
     "default": 80
   },
   "sync_orb_state": {
-    "description": "是否允许通过 POST /api/orb/state 向 lx04-onebot 推送表情球状态提示（默认关闭）",
+    "description": "是否允许通过 POST /api/orb/state 向宿主机 lx04-onebot 推送兼容表情球状态提示（默认关闭）",
     "type": "bool",
     "default": false
   },

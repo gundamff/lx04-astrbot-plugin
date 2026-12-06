@@ -79,6 +79,18 @@ except ImportError:
 
 _PLUGIN_DIR = Path(__file__).resolve().parent
 _DEFAULT_LOCAL_CONFIG = Path("config/astrbot-companion.local.toml")
+DEFAULT_SPEAKER_APK_PORT = 8876
+DEFAULT_SPEAKER_APK_BASE_URL = "http://127.0.0.1:8876"
+
+
+@dataclass(frozen=True)
+class SkillDocument:
+    """Loaded built-in skill or prompt markdown document."""
+
+    skill_id: str
+    title: str
+    path: Path
+    content: str
 
 # Minimal orb mood keywords for PC preview (not a full NLP stack).
 _EMOTION_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -109,6 +121,8 @@ def load_plugin_local_config(path: Path | None = None) -> dict[str, Any]:
             candidate = repo_local
         else:
             return {
+                "speaker_apk_base_url": DEFAULT_SPEAKER_APK_BASE_URL,
+                "enable_speaker_system_prompt": True,
                 "speaker_web_url": "http://127.0.0.1:8765",
                 "astrbot_webui_url": "http://127.0.0.1:6185",
                 "onebot_probe_url": "http://127.0.0.1:6199/",
@@ -119,6 +133,78 @@ def load_plugin_local_config(path: Path | None = None) -> dict[str, Any]:
     with candidate.open("rb") as fh:
         data = tomllib.load(fh)
     return data if isinstance(data, dict) else {}
+
+
+def _extract_markdown_title(content: str, fallback: str) -> str:
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            title = stripped.lstrip("#").strip()
+            if title:
+                return title
+    return fallback
+
+
+def list_builtin_skills(plugin_dir: Path | None = None) -> list[SkillDocument]:
+    """Load built-in markdown skills from `skills/*.md` relative to this plugin."""
+    base_dir = plugin_dir or _PLUGIN_DIR
+    skills_dir = base_dir / "skills"
+    if not skills_dir.is_dir():
+        return []
+    docs: list[SkillDocument] = []
+    for md_path in sorted(skills_dir.glob("*.md")):
+        content = md_path.read_text(encoding="utf-8").strip()
+        if not content:
+            continue
+        skill_id = md_path.stem
+        title = _extract_markdown_title(content, skill_id)
+        docs.append(SkillDocument(skill_id=skill_id, title=title, path=md_path, content=content))
+    return docs
+
+
+def load_skill_text(skill_name: str, plugin_dir: Path | None = None) -> str:
+    """Load a single built-in skill or prompt markdown file by stem or relative name."""
+    cleaned = (skill_name or "").strip()
+    if not cleaned:
+        raise ValueError("skill_name must not be empty")
+    base_dir = plugin_dir or _PLUGIN_DIR
+    filename = cleaned if cleaned.endswith(".md") else f"{cleaned}.md"
+    for folder in ("skills", "prompts"):
+        candidate = (base_dir / folder / filename).resolve()
+        try:
+            candidate.relative_to((base_dir / folder).resolve())
+        except ValueError:
+            continue
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8").strip()
+    raise FileNotFoundError(f"Built-in skill/prompt not found: {skill_name}")
+
+
+def load_speaker_system_prompt(
+    plugin_dir: Path | None = None,
+    *,
+    include_proactive_skill: bool = False,
+) -> str:
+    """Load the Chinese-primary LX04 4-inch speaker system prompt from package-relative files."""
+    base_dir = plugin_dir or _PLUGIN_DIR
+    prompt_candidates = (
+        base_dir / "prompts" / "system_speaker_zh.md",
+        base_dir / "skills" / "speaker-ux.md",
+    )
+    sections: list[str] = []
+    for candidate in prompt_candidates:
+        if candidate.is_file():
+            text = candidate.read_text(encoding="utf-8").strip()
+            if text:
+                sections.append(text)
+                break
+    if include_proactive_skill:
+        proactive_file = base_dir / "skills" / "proactive-speak.md"
+        if proactive_file.is_file():
+            proactive_text = proactive_file.read_text(encoding="utf-8").strip()
+            if proactive_text:
+                sections.append(proactive_text)
+    return "\n\n".join(sections).strip()
 
 
 def emotion_hint_from_text(text: str) -> str:
@@ -176,6 +262,145 @@ def probe_http(url: str, *, timeout: float = 2.0) -> dict[str, Any]:
         return {"ok": False, "status": 0, "url": url, "detail": str(exc)}
 
 
+def normalize_speaker_apk_url(
+    speaker_url: str,
+    *,
+    default_port: int = DEFAULT_SPEAKER_APK_PORT,
+) -> str:
+    """Normalize a Speaker APK LAN base URL (defaulting to port 8876)."""
+    raw = (speaker_url or "").strip()
+    if not raw:
+        raise ValueError("speaker_url is required (e.g. http://192.168.31.80:8876)")
+    if not raw.startswith(("http://", "https://")):
+        raw = f"http://{raw}"
+    trimmed = raw.rstrip("/")
+    scheme_sep = trimmed.find("://")
+    authority = trimmed[scheme_sep + 3 :]
+    if "/" in authority:
+        authority = authority.split("/", 1)[0]
+    if ":" not in authority:
+        return f"{trimmed[: scheme_sep + 3]}{authority}:{default_port}"
+    return f"{trimmed[: scheme_sep + 3]}{authority}"
+
+
+class SpeakerApkClient:
+    """Pure-stdlib HTTP client for the LX04 Speaker APK LAN API (`:8876`).
+
+    Calls `http://<speaker-ip>:8876/v1/*` directly (health, show-orb, speak, stop).
+    Host `:8875` is assist-only and is intentionally not used as the public proactive-speak entry.
+    """
+
+    def __init__(self, speaker_url: str = DEFAULT_SPEAKER_APK_BASE_URL, *, timeout: float = 30.0) -> None:
+        self.base_url = normalize_speaker_apk_url(speaker_url)
+        self.timeout = float(timeout)
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        data = None
+        headers: dict[str, str] = {}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                parsed = json.loads(raw) if raw else {}
+                return parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace").strip()
+            detail = body or str(exc)
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    detail = str(parsed.get("detail") or parsed.get("error") or detail)
+            except Exception:
+                pass
+            raise RuntimeError(f"Speaker APK HTTP {exc.code} on {method} {path}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise RuntimeError(f"Speaker APK unreachable at {self.base_url}: {reason}") from exc
+
+    def health(self) -> dict[str, Any]:
+        """GET /v1/health."""
+        return self._request_json("GET", "/v1/health")
+
+    def show_orb(
+        self,
+        *,
+        state: str = "thinking",
+        subtitle: str | None = None,
+        user_text: str | None = None,
+        thinking_detail: str | None = None,
+        keep_orb: bool = True,
+        source: str = "astrbot",
+        host_origin: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /v1/show-orb."""
+        payload: dict[str, Any] = {
+            "state": normalize_speaker_orb_state(state),
+            "keep_orb": bool(keep_orb),
+            "source": source,
+        }
+        if subtitle is not None:
+            payload["subtitle"] = subtitle
+        if user_text is not None:
+            payload["user_text"] = user_text
+        if thinking_detail is not None:
+            payload["thinking_detail"] = thinking_detail
+        if host_origin:
+            payload["host_origin"] = host_origin
+        return self._request_json("POST", "/v1/show-orb", payload)
+
+    def speak(
+        self,
+        text: str = "",
+        *,
+        audio_url: str | None = None,
+        reply_text: str | None = None,
+        user_text: str | None = None,
+        subtitle: str | None = None,
+        keep_orb: bool = True,
+        state: str | None = None,
+        source: str = "astrbot",
+        thinking_detail: str | None = None,
+        host_origin: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /v1/speak."""
+        if not (text or "").strip() and not (audio_url or "").strip():
+            raise ValueError("Either text or audio_url must be provided")
+        payload: dict[str, Any] = {
+            "keep_orb": bool(keep_orb),
+            "source": source,
+        }
+        if text:
+            payload["text"] = text
+        if audio_url:
+            payload["audio_url"] = audio_url
+        if reply_text is not None:
+            payload["reply_text"] = reply_text
+        if subtitle is not None:
+            payload["subtitle"] = subtitle
+        if user_text is not None:
+            payload["user_text"] = user_text
+        if state:
+            payload["state"] = normalize_speaker_orb_state(state)
+        if thinking_detail is not None:
+            payload["thinking_detail"] = thinking_detail
+        if host_origin:
+            payload["host_origin"] = host_origin
+        return self._request_json("POST", "/v1/speak", payload)
+
+    def stop(self) -> dict[str, Any]:
+        """POST /v1/stop."""
+        return self._request_json("POST", "/v1/stop", {})
+
+
 def push_orb_state(
     speaker_web_url: str,
     state: str,
@@ -230,10 +455,17 @@ class AstrBotCompanionAdapter(AgentPluginAdapter):
         local = load_plugin_local_config()
         merged = {**local, **(config or {})}
         self._config = merged
+        speaker_apk = normalize_speaker_apk_url(
+            str(merged.get("speaker_apk_base_url") or DEFAULT_SPEAKER_APK_BASE_URL)
+        )
         speaker = str(merged.get("speaker_web_url") or "http://127.0.0.1:8765")
         webui = str(merged.get("astrbot_webui_url") or "http://127.0.0.1:6185")
         onebot = str(merged.get("onebot_probe_url") or "http://127.0.0.1:6199/")
+        skills = list_builtin_skills()
+        system_prompt_enabled = bool(merged.get("enable_speaker_system_prompt", True))
+        system_prompt = load_speaker_system_prompt() if system_prompt_enabled else ""
         self._last_probe = {
+            "speaker_apk": probe_http(f"{speaker_apk}/v1/health"),
             "speaker_web": probe_http(f"{speaker.rstrip('/')}/api/orb"),
             "webui": probe_http(webui),
             "onebot": probe_http(onebot),
@@ -243,11 +475,19 @@ class AstrBotCompanionAdapter(AgentPluginAdapter):
                 max_chars=int(merged.get("tts_chunk_chars") or 80),
             ),
             "custom_commands": list(merged.get("custom_commands") or []),
+            "system_prompt_enabled": system_prompt_enabled,
+            "system_prompt_chars": len(system_prompt),
+            "skills": [doc.title for doc in skills],
         }
         self._running = True
         reachable = any(
             p.get("ok")
-            for p in (self._last_probe["speaker_web"], self._last_probe["webui"], self._last_probe["onebot"])
+            for p in (
+                self._last_probe["speaker_apk"],
+                self._last_probe["speaker_web"],
+                self._last_probe["webui"],
+                self._last_probe["onebot"],
+            )
         )
         self._detail = (
             f"pc helpers ready; reachable={reachable}; "
