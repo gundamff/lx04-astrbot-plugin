@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | **lx04-astrbot-plugin（本仓库）** | 面向 AstrBot 的独立伴随插件（内置 4寸音箱系统提示词与技能、`SpeakerApkClient` `:8876` 客户端、`metadata.yaml`、`_conf_schema.json`、`main.py`、`adapter.py`、`plugin.json`） | [gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin) |
 | **lx04-onebot** | 音箱主体应用（Path B 官方 ASR 旁路、4寸横屏 PhoneBox 表情球 `laoai-orb`、Markdown 剥离 `markdown_to_speaker_plain`、音箱 APK `:8876` 主动播报服务、OneBot v11 客户端/服务端、TTS） | [gundamff/lx04-onebot](https://github.com/gundamff/lx04-onebot) |
-| **lx04-flash** | 独立 LX04 刷机、刷前备份、社区官改 SP5.5 指南、Kiosk APK 安装授权与 SP5.5 `logcat` 采样脚本（拒绝 X08E） | [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash) |
+| **lx04-flash** | 独立 LX04 刷机、刷前备份、社区官改 SP5.5 指南、Kiosk APK 安装授权与 SP5.5 `logcat` 采样脚本 | [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash) |
 
 ---
 
@@ -26,7 +26,7 @@
 
 | 文件 | 作用 | 核心约束 |
 | :--- | :--- | :--- |
-| [`prompts/system_speaker_zh.md`](prompts/system_speaker_zh.md) | 默认注入 LLM 的中文系统提示词（由 `enable_speaker_system_prompt` 控制，默认开启） | 明确 4寸横屏语音交互终端定位（非桌面聊天窗口）；短句优先；避免复杂 Markdown（与 `lx04-onebot` 的 `markdown_to_speaker_plain` 配合）；提醒/主动播报走音箱 APK `:8876`；不建议改默认 HOME、装 Nabu 或跨机型刷固件。 |
+| [`prompts/system_speaker_zh.md`](prompts/system_speaker_zh.md) | 默认注入 LLM 的中文系统提示词（由 `enable_speaker_system_prompt` 控制，默认开启） | 明确 4寸横屏语音交互终端定位（非桌面聊天窗口）；短句优先；避免复杂 Markdown（与 `lx04-onebot` 的 `markdown_to_speaker_plain` 配合）；提醒/主动播报走音箱 APK `:8876`；不要建议用户修改系统默认 HOME 桌面。 |
 | [`skills/speaker-ux.md`](skills/speaker-ux.md) | 4寸横屏语音终端交互规范技能 | 细化语音+字幕短句风格、配合 Markdown 剥离、拒绝桌面聊天话术及设备安全红线。 |
 | [`skills/proactive-speak.md`](skills/proactive-speak.md) | 定时提醒与主动播报调用规范技能 | 说明后端如何直连音箱 APK `http://<音箱IP>:8876` 拉起表情球与主动播报，不误用宿主机 `:8875`。 |
 

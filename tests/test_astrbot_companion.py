@@ -90,7 +90,7 @@ def test_builtin_prompts_and_skills_content_and_loaders() -> None:
 
     system_prompt = adapter.load_speaker_system_prompt()
     assert system_prompt
-    for phrase in ("4寸", "短句", "Markdown", "语音", "8876", "HOME", "Nabu"):
+    for phrase in ("4寸", "短句", "Markdown", "语音", "8876", "HOME"):
         assert phrase in system_prompt
 
     combined_prompt = adapter.load_speaker_system_prompt(include_proactive_skill=True)
@@ -106,11 +106,11 @@ def test_builtin_prompts_and_skills_content_and_loaders() -> None:
         assert doc.content
 
     ux_text = adapter.load_skill_text("speaker-ux")
-    for phrase in ("4寸", "短句", "Markdown", "语音交互终端", "HOME", "Nabu"):
+    for phrase in ("4寸", "短句", "Markdown", "语音交互终端", "HOME"):
         assert phrase in ux_text
 
     proactive_text = adapter.load_skill_text("proactive-speak")
-    for phrase in ("8876", "8875", "/v1/health", "/v1/show-orb", "/v1/speak", "/v1/stop", "HOME", "Nabu"):
+    for phrase in ("8876", "8875", "/v1/health", "/v1/show-orb", "/v1/speak", "/v1/stop", "HOME"):
         assert phrase in proactive_text
 
     # Loader also supports loading from prompts/ and rejects path traversal
