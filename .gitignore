@@ -47,3 +47,6 @@ audio_cache/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# AstrBot runtime data must never be committed (contains keys)
+data/

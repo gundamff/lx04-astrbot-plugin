@@ -155,7 +155,10 @@ def _on_llm_request_decorator():
     return _optional_event_hook("on_llm_request")
 
 
-_SPEAKER_PLATFORM_HINTS = ("aiocqhttp", "onebot", "lx04")
+# Speaker detection must key off the concrete adapter id, never the adapter *type*.
+# "aiocqhttp" is the type shared by every OneBot implementation (napcat, lx04, ...),
+# so matching on it would leak the speaker prompt into ordinary QQ sessions.
+_SPEAKER_PLATFORM_HINTS = ("lx04",)
 _NON_SPEAKER_PLATFORMS = frozenset({"webchat"})
 _TURN_STATE_TTL_SECONDS = 600.0
 
