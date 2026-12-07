@@ -11,6 +11,7 @@ installation or isolated unit tests), lightweight compatible fallback types are 
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 import urllib.error
 import urllib.request
@@ -82,6 +83,32 @@ _DEFAULT_LOCAL_CONFIG = Path("config/astrbot-companion.local.toml")
 DEFAULT_SPEAKER_APK_PORT = 8876
 DEFAULT_SPEAKER_APK_BASE_URL = "http://127.0.0.1:8876"
 
+# Wire-level turn control protocol shared with lx04-onebot (Path B).
+# AstrBot's aiocqhttp adapter serializes Plain components into OneBot v11
+# `send_*_msg` text segments without forwarding arbitrary MessageEventResult
+# attributes into `params`. Appending a strippable marker to the final speaker
+# reply guarantees turn_complete reaches lx04-onebot across AstrBot versions;
+# lx04-onebot strips the marker before TTS and captions.
+TURN_COMPLETE_MARKER = "[[LX04_TURN_COMPLETE]]"
+TURN_INTERMEDIATE_MARKER = "[[LX04_INTERMEDIATE]]"
+DEFAULT_SPEAKER_MAX_REPLY_CHARS = 240
+SPEAKER_LONG_REPLY_FALLBACK = (
+    "结果内容较长或包含表格明细，不适合直接语音播报，请在 AstrBot 聊天记录里查看完整内容。"
+)
+
+_TURN_CONTROL_MARKER_RE = re.compile(
+    r"(?:\[\[\s*LX04_(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]\]"
+    r"|\[\s*LX04:(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]"
+    r"|\[CQ:lx04[^\]]*\])",
+    re.I,
+)
+_PIPE_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|\s*$")
+_PIPE_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+_DOT_KV_LINE_RE = re.compile(r"^[^\n]{1,40}\s+·\s+[^\n]{1,80}$")
+_DOT_TABLE_HEADER_RE = re.compile(r"(?:项目|通道|指标|名称|模型|平台)\s*·\s*(?:数值|状态|说明|结果|金额|用量)")
+_CODE_FENCE_RE = re.compile(r"```")
+_MARKDOWN_STRIP_RE = re.compile(r"[*_`~#>]+")
+
 
 @dataclass(frozen=True)
 class SkillDocument:
@@ -128,6 +155,10 @@ def load_plugin_local_config(path: Path | None = None) -> dict[str, Any]:
                 "onebot_probe_url": "http://127.0.0.1:6199/",
                 "tts_chunk_chars": 80,
                 "sync_orb_state": False,
+                "suppress_intermediate_tool_messages": True,
+                "speaker_max_reply_chars": DEFAULT_SPEAKER_MAX_REPLY_CHARS,
+                "emit_turn_control_actions": True,
+                "forward_intermediate_as_thinking": False,
                 "custom_commands": ["状态", "切换表情"],
             }
     with candidate.open("rb") as fh:
@@ -247,6 +278,64 @@ def chunk_tts_text(text: str, max_chars: int = 80) -> list[str]:
     if buf.strip():
         chunks.append(buf.strip())
     return chunks
+
+
+def strip_turn_control_markers(text: str) -> str:
+    """Remove any inline LX04 turn-control markers from reply text."""
+    if not text:
+        return ""
+    return _TURN_CONTROL_MARKER_RE.sub("", text).strip()
+
+
+def attach_turn_complete_marker(text: str) -> str:
+    """Append the strippable LX04 turn-complete marker idempotently to a final reply."""
+    cleaned = strip_turn_control_markers(text)
+    if not cleaned:
+        return TURN_COMPLETE_MARKER
+    return f"{cleaned} {TURN_COMPLETE_MARKER}"
+
+
+def is_unsuitable_for_speaker_tts(
+    text: str,
+    *,
+    max_chars: int = DEFAULT_SPEAKER_MAX_REPLY_CHARS,
+) -> bool:
+    """Detect overly long, table-style ('项目 · 数值' / Markdown table), or code-block replies."""
+    cleaned = strip_turn_control_markers(text)
+    if not cleaned:
+        return False
+    if _CODE_FENCE_RE.search(cleaned):
+        return True
+    if _DOT_TABLE_HEADER_RE.search(cleaned):
+        return True
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    pipe_rows = sum(1 for ln in lines if _PIPE_TABLE_ROW_RE.match(ln))
+    has_pipe_sep = any(_PIPE_TABLE_SEP_RE.match(ln) for ln in lines)
+    if has_pipe_sep or pipe_rows >= 3:
+        return True
+    dot_kv_rows = sum(1 for ln in lines if _DOT_KV_LINE_RE.match(ln))
+    if dot_kv_rows >= 3:
+        return True
+    plain_len = len(_MARKDOWN_STRIP_RE.sub("", cleaned).strip())
+    return plain_len > max(80, int(max_chars))
+
+
+def sanitize_speaker_final_text(
+    text: str,
+    *,
+    max_chars: int = DEFAULT_SPEAKER_MAX_REPLY_CHARS,
+    fallback_text: str = SPEAKER_LONG_REPLY_FALLBACK,
+) -> str:
+    """Lightweight speaker safety net: replace overlong/table dumps with one clean sentence.
+
+    Never truncates mid-sentence; concise normal spoken replies pass through unchanged.
+    """
+    cleaned = strip_turn_control_markers(text)
+    if not cleaned:
+        return ""
+    if is_unsuitable_for_speaker_tts(cleaned, max_chars=max_chars):
+        return fallback_text
+    return cleaned
 
 
 def probe_http(url: str, *, timeout: float = 2.0) -> dict[str, Any]:

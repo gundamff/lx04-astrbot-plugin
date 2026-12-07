@@ -34,6 +34,16 @@
     "type": "bool",
     "default": false
   },
+  "suppress_intermediate_tool_messages": {
+    "description": "音箱会话（OneBot/aiocqhttp）在工具循环尚未结束时是否抑制过程话发送，避免触发提前 TTS 与挂断（默认开启）",
+    "type": "bool",
+    "default": true
+  },
+  "speaker_max_reply_chars": {
+    "description": "音箱最终语音回复的轻量安全网字数上限；超长或包含表格明细时改为一句短提示而不截断残句",
+    "type": "int",
+    "default": 240
+  },
   "custom_commands": {
     "description": "自定义语音/文本伴随指令提示列表",
     "type": "list",

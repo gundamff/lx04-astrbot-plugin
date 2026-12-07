@@ -394,3 +394,207 @@ def test_load_local_toml_config(tmp_path: Path) -> None:
     assert loaded["enable_speaker_system_prompt"] is False
     assert loaded["speaker_web_url"] == "http://192.168.1.50:8765"
     assert loaded["tts_chunk_chars"] == 60
+
+
+class _PlainComp:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _FakeResult:
+    def __init__(self, text: str) -> None:
+        self.chain = [_PlainComp(text)]
+
+    def get_plain_text(self) -> str:
+        return "".join(c.text for c in self.chain if hasattr(c, "text"))
+
+
+class _FakeBotApi:
+    def __init__(self) -> None:
+        self.actions: list[tuple[str, dict]] = []
+
+    async def call_action(self, action: str, **params) -> dict:
+        self.actions.append((action, params))
+        return {"ok": True}
+
+
+class _FakePlatformEvent:
+    def __init__(
+        self,
+        *,
+        platform_name: str = "aiocqhttp",
+        platform_id: str = "lx04_onebot",
+        origin: str = "lx04_onebot:FriendMessage:200000001",
+        message_id: str = "msg-1",
+        with_bot: bool = True,
+    ) -> None:
+        self._platform_name = platform_name
+        self.platform_meta = SimpleNamespace(name=platform_name, id=platform_id)
+        self.unified_msg_origin = origin
+        self.message_obj = SimpleNamespace(message_id=message_id)
+        self._result: _FakeResult | None = None
+        self.cleared_count = 0
+        self.bot = SimpleNamespace(api=_FakeBotApi()) if with_bot else None
+
+    def get_platform_name(self) -> str:
+        return self._platform_name
+
+    def set_result(self, text: str) -> _FakeResult:
+        self._result = _FakeResult(text)
+        return self._result
+
+    def get_result(self) -> _FakeResult | None:
+        return self._result
+
+    def clear_result(self) -> None:
+        self.cleared_count += 1
+        self._result = None
+
+    def plain_result(self, text: str) -> str:
+        return text
+
+
+def test_tool_loop_intermediate_messages_suppressed_and_final_marked_turn_complete() -> None:
+    """Morning-log scenario: process talk during tool loop is suppressed; final reply carries turn_complete."""
+    star = plugin_main.LX04CompanionPlugin(
+        plugin_main.Context(),
+        config={"enable_speaker_system_prompt": True},
+    )
+    event = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot")
+
+    async def _run() -> None:
+        await star.on_agent_begin(event, SimpleNamespace())
+        assert event.bot is not None
+        assert [a[0] for a in event.bot.api.actions] == ["lx04_turn_begin"]
+
+        # Intermediate step 1 (e.g. 09:41 Douyin / 09:56 SaveSmith process chatter before tool completes)
+        r1 = event.set_result("明白了，你说的是 GitHub 上存档酱（SaveSmith）的下载量。我去拉取 releases 数据。")
+        await star.on_decorating_result(event)
+        assert event.get_result() is None
+        assert r1.chain == []
+        assert event.cleared_count == 1
+
+        # Intermediate step 2 (multi-tool loop)
+        r2 = event.set_result("先检查 FTS 同步机制，避免留下孤立索引。")
+        await star.on_decorating_result(event)
+        assert event.get_result() is None
+        assert r2.chain == []
+        assert event.cleared_count == 2
+
+        # Agent finishes tool loop -> on_agent_done unlocks final decorating
+        await star.on_agent_done(event, SimpleNamespace(run_end_reason="completed"), SimpleNamespace(completion_text="OK"))
+
+        # Final answer must NOT concatenate earlier suppressed process talk, and MUST carry turn_complete
+        final_res = event.set_result("SaveSmith（存档酱）GitHub 下载总量：2983 次")
+        await star.on_decorating_result(event)
+        assert event.get_result() is final_res
+        out_text = final_res.get_plain_text()
+        assert "2983 次" in out_text
+        assert "我去拉取" not in out_text
+        assert "先检查" not in out_text
+        assert adapter.TURN_COMPLETE_MARKER in out_text
+        assert getattr(final_res, "lx04_turn_complete", False) is True
+
+    asyncio.run(_run())
+
+
+def test_direct_short_answer_without_tools_sends_immediately_with_turn_complete() -> None:
+    """No-tool short turn (begin -> done -> decorating) delivers immediately with turn_complete."""
+    star = plugin_main.LX04CompanionPlugin(
+        plugin_main.Context(),
+        config={"enable_speaker_system_prompt": True},
+    )
+    event = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot", message_id="msg-short")
+
+    async def _run() -> None:
+        await star.on_agent_begin(event, SimpleNamespace())
+        await star.on_agent_done(
+            event,
+            SimpleNamespace(run_end_reason="completed"),
+            SimpleNamespace(completion_text="你的 B 站现在有 79 个粉丝，关注了 802 人。"),
+        )
+        res = event.set_result("你的 B 站现在有 79 个粉丝，关注了 802 人。")
+        await star.on_decorating_result(event)
+        assert event.cleared_count == 0
+        assert event.get_result() is res
+        assert adapter.strip_turn_control_markers(res.get_plain_text()) == "你的 B 站现在有 79 个粉丝，关注了 802 人。"
+        assert adapter.TURN_COMPLETE_MARKER in res.get_plain_text()
+        assert getattr(res, "lx04_turn_complete", False) is True
+
+    asyncio.run(_run())
+
+
+def test_webchat_session_is_not_suppressed_or_tagged() -> None:
+    """Webchat sessions must never have intermediate replies suppressed or turn_complete markers injected."""
+    star = plugin_main.LX04CompanionPlugin(
+        plugin_main.Context(),
+        config={"enable_speaker_system_prompt": True},
+    )
+    web_event = _FakePlatformEvent(
+        platform_name="webchat",
+        platform_id="webchat",
+        origin="webchat:FriendMessage:web-1",
+        with_bot=False,
+    )
+
+    async def _run() -> None:
+        # Speaker system prompt is NOT injected into webchat
+        req = SimpleNamespace(system_prompt="桌面助手基础提示词")
+        await star.on_llm_request(web_event, req)
+        assert req.system_prompt == "桌面助手基础提示词"
+
+        # Intermediate & final messages pass untouched in webchat
+        await star.on_agent_begin(web_event, SimpleNamespace())
+        r1 = web_event.set_result("先找一下。")
+        await star.on_decorating_result(web_event)
+        assert web_event.get_result() is r1
+        assert r1.get_plain_text() == "先找一下。"
+        assert web_event.cleared_count == 0
+
+        await star.on_agent_done(web_event, SimpleNamespace(run_end_reason="completed"), None)
+        r2 = web_event.set_result("项目 · 数值\n总额度 · $10.00")
+        await star.on_decorating_result(web_event)
+        assert web_event.get_result() is r2
+        assert r2.get_plain_text() == "项目 · 数值\n总额度 · $10.00"
+        assert adapter.TURN_COMPLETE_MARKER not in r2.get_plain_text()
+
+    asyncio.run(_run())
+
+
+def test_speaker_final_safety_net_replaces_tables_and_overlong_without_mid_sentence_truncation() -> None:
+    """Overlong or '项目 · 数值' table replies become one clean spoken sentence, never truncated fragments."""
+    table_reply = (
+        "查完了。\n\nOpenRouter（酒馆调 Claude 用的那个）\n\n"
+        "项目 · 数值\n\n总额度 · $10.00\n已消耗 · $10.0267\n剩余 · $0"
+    )
+    safe_table = adapter.sanitize_speaker_final_text(table_reply)
+    assert safe_table == adapter.SPEAKER_LONG_REPLY_FALLBACK
+    assert "项目 · 数值" not in safe_table
+    assert safe_table.endswith("。")
+
+    long_dump = "一、日记忆：" + ("这是一段很长的数据库结构说明。" * 30)
+    safe_long = adapter.sanitize_speaker_final_text(long_dump, max_chars=240)
+    assert safe_long == adapter.SPEAKER_LONG_REPLY_FALLBACK
+    assert not safe_long.endswith("...")
+
+    normal_short = "查不到，登录态已经失效。"
+    assert adapter.sanitize_speaker_final_text(normal_short) == normal_short
+
+    # End-to-end through on_decorating_result on speaker session
+    star = plugin_main.LX04CompanionPlugin(
+        plugin_main.Context(),
+        config={"enable_speaker_system_prompt": True},
+    )
+    ev = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot", message_id="msg-table")
+
+    async def _run() -> None:
+        await star.on_agent_begin(ev, SimpleNamespace())
+        await star.on_agent_done(ev, SimpleNamespace(run_end_reason="completed"), None)
+        res = ev.set_result(table_reply)
+        await star.on_decorating_result(ev)
+        out = res.get_plain_text()
+        assert adapter.SPEAKER_LONG_REPLY_FALLBACK in out
+        assert adapter.TURN_COMPLETE_MARKER in out
+        assert "项目 · 数值" not in out
+
+    asyncio.run(_run())

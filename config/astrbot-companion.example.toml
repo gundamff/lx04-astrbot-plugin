@@ -14,4 +14,6 @@ astrbot_webui_url = "http://127.0.0.1:6185"
 onebot_probe_url = "http://127.0.0.1:6199/"
 tts_chunk_chars = 80
 sync_orb_state = false
+suppress_intermediate_tool_messages = true
+speaker_max_reply_chars = 240
 custom_commands = ["状态", "切换表情"]
