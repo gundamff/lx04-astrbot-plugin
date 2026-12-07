@@ -40,7 +40,7 @@
     "default": true
   },
   "speaker_max_reply_chars": {
-    "description": "音箱最终语音回复的轻量安全网字数上限；超长或包含表格明细时改为一句短提示而不截断残句",
+    "description": "音箱最终语音回复的轻量安全网字数上限；超长、含代码块或表格明细时从原回答中提炼可播报的短口语完整句，不截断残句",
     "type": "int",
     "default": 240
   },

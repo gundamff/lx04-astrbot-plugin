@@ -92,9 +92,6 @@ DEFAULT_SPEAKER_APK_BASE_URL = "http://127.0.0.1:8876"
 TURN_COMPLETE_MARKER = "[[LX04_TURN_COMPLETE]]"
 TURN_INTERMEDIATE_MARKER = "[[LX04_INTERMEDIATE]]"
 DEFAULT_SPEAKER_MAX_REPLY_CHARS = 240
-SPEAKER_LONG_REPLY_FALLBACK = (
-    "结果内容较长或包含表格明细，不适合直接语音播报，请在 AstrBot 聊天记录里查看完整内容。"
-)
 
 _TURN_CONTROL_MARKER_RE = re.compile(
     r"(?:\[\[\s*LX04_(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]\]"
@@ -108,6 +105,40 @@ _DOT_KV_LINE_RE = re.compile(r"^[^\n]{1,40}\s+·\s+[^\n]{1,80}$")
 _DOT_TABLE_HEADER_RE = re.compile(r"(?:项目|通道|指标|名称|模型|平台)\s*·\s*(?:数值|状态|说明|结果|金额|用量)")
 _CODE_FENCE_RE = re.compile(r"```")
 _MARKDOWN_STRIP_RE = re.compile(r"[*_`~#>]+")
+
+_CODE_BLOCK_RE = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
+_UNCLOSED_CODE_BLOCK_RE = re.compile(r"```.*$", re.DOTALL)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|mailto:|/)[^)]+\)")
+_BARE_URL_RE = re.compile(r"https?://\S+")
+_MD_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_MD_BOLD_STAR_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_MD_BOLD_UNDER_RE = re.compile(r"__([^_\n]+)__")
+_MD_STRIKE_RE = re.compile(r"~~([^~\n]+)~~")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
+_MD_QUOTE_RE = re.compile(r"^\s*>\s?")
+_MD_HR_RE = re.compile(r"^\s*([-*_])\s*\1\s*\1[\s\-*_]*$")
+_MD_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•●▪▸]+|\d+[.)、])\s+")
+_MD_SYNTAX_DETECT_RE = re.compile(
+    r"(?:```|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\[[^\]]+\]\((?:https?://|mailto:|/)[^)]+\)"
+    r"|^\s*#{1,6}\s+\S|^\s*>\s+\S|^\s*[-*•]\s+\S|^\s*([-*_])\s*\1\s*\1[\s\-*_]*$)",
+    re.MULTILINE,
+)
+_PIPE_HEADER_HINT_RE = re.compile(
+    r"^(?:项目|维度|指标|名称|模型|平台|通道|对比|参数|字段|类别|类型|数值|状态|说明|特点|优势|优点|缺点|短板|场景|适用场景|建议|备注|结果|金额|用量)$"
+)
+_GENERIC_LEADIN_RE = re.compile(
+    r"^(?:以下|下面|具体|详细|对比|结果|详情|明细|汇总|总结|主要|核心)[^\n]{0,24}[：:]$"
+)
+_SHORT_FILLER_RE = re.compile(
+    r"^(?:查完了|查到了|好了|好的|明白|明白了|来看一下|帮你查了一下|整理好了)[。！!.]?$"
+)
+_TRAILING_LEADIN_SUFFIX_RE = re.compile(r"(?:如下|如下所示|见下表|如下表)?[：:]+$")
+_VALUE_START_RE = re.compile(r"^[\$¥￥\d+\-%约共无暂正异可不]")
+_SENTENCE_END_CHARS = "。！？!?"
+_CLOSING_WRAP_CHARS = "”\"’'」』）)]"
+_SPOKEN_CODE_ONLY_NOTICE = "这段内容主要是代码示例，需要我用口语给你讲讲思路吗？"
 
 
 @dataclass(frozen=True)
@@ -320,22 +351,409 @@ def is_unsuitable_for_speaker_tts(
     return plain_len > max(80, int(max_chars))
 
 
+def _clean_inline_markdown(text: str) -> str:
+    """Strip inline Markdown syntax while preserving readable spoken text."""
+    s = _MD_IMAGE_RE.sub("", text)
+    s = _MD_LINK_RE.sub(r"\1", s)
+    s = _BARE_URL_RE.sub("", s)
+    s = _MD_INLINE_CODE_RE.sub(r"\1", s)
+    s = _MD_BOLD_STAR_RE.sub(r"\1", s)
+    s = _MD_BOLD_UNDER_RE.sub(r"\1", s)
+    s = _MD_STRIKE_RE.sub(r"\1", s)
+    s = _MD_ITALIC_STAR_RE.sub(r"\1", s)
+    s = re.sub(r"\s{2,}", " ", s)
+    return s.strip()
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split Chinese/English mixed text into complete sentences without breaking decimals or identifiers."""
+    if not text:
+        return []
+    sentences: list[str] = []
+    buf: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        buf.append(ch)
+        is_end = False
+        if ch in "。！？!?":
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt not in "。！？!?…":
+                is_end = True
+        elif ch == ".":
+            prev = text[i - 1] if i > 0 else ""
+            nxt = text[i + 1] if i + 1 < n else ""
+            if prev != "." and nxt != "." and not prev.isdigit() and (not nxt or nxt.isspace()):
+                is_end = True
+        if is_end:
+            while i + 1 < n and text[i + 1] in _CLOSING_WRAP_CHARS:
+                i += 1
+                buf.append(text[i])
+            sent = "".join(buf).strip()
+            if sent:
+                sentences.append(sent)
+            buf = []
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
+
+
+def _needs_space_between(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    return left[-1].isascii() and left[-1].isalnum() and right[0].isascii() and right[0].isalnum()
+
+
+def _join_sentences(sentences: list[str]) -> str:
+    out = ""
+    for sent in sentences:
+        part = sent.strip()
+        if not part:
+            continue
+        if not out:
+            out = part
+        elif _needs_space_between(out, part) or (out[-1] in ".!?" and part[0].isascii()):
+            out = f"{out} {part}"
+        else:
+            out = f"{out}{part}"
+    return out
+
+
+def _ensure_terminal_punctuation(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"[：:，,；;、…]+$", "", cleaned).strip()
+    cleaned = re.sub(r"\.{2,}$", "", cleaned).strip()
+    if not cleaned:
+        return ""
+    if cleaned[-1] in _SENTENCE_END_CHARS or (
+        len(cleaned) >= 2 and cleaned[-1] in _CLOSING_WRAP_CHARS and cleaned[-2] in _SENTENCE_END_CHARS
+    ):
+        return cleaned
+    return f"{cleaned}。"
+
+
+def _trim_long_sentence_at_clause(sentence: str, limit: int) -> str:
+    """Trim an overlong single sentence cleanly at a clause boundary without ellipsis or mid-clause cuts."""
+    cleaned = sentence.strip()
+    if len(cleaned) <= limit:
+        return _ensure_terminal_punctuation(cleaned)
+    budget = max(16, limit - 1)
+    head = cleaned[:budget]
+    for sep_group in ("；;", "，,", "、"):
+        cut = max(head.rfind(ch) for ch in sep_group)
+        if cut >= max(12, budget // 3):
+            return _ensure_terminal_punctuation(head[:cut])
+    space_cut = head.rfind(" ")
+    if space_cut >= max(12, budget // 2):
+        return _ensure_terminal_punctuation(head[:space_cut])
+    return _ensure_terminal_punctuation(head)
+
+
+def _select_spoken_sentences(
+    sentences: list[str],
+    *,
+    max_chars: int,
+    max_sentences: int = 2,
+) -> str:
+    """Keep the leading 1-2 complete sentences within `max_chars` without mid-sentence truncation."""
+    limit = max(80, int(max_chars))
+    usable = [s.strip() for s in sentences if s and s.strip()]
+    if not usable:
+        return ""
+    filtered = [s for s in usable if not _GENERIC_LEADIN_RE.match(s)]
+    if filtered:
+        usable = filtered
+    non_filler = [s for s in usable if not _SHORT_FILLER_RE.match(s)]
+    if non_filler:
+        usable = non_filler
+
+    selected: list[str] = []
+    for sent in usable:
+        if len(selected) >= max_sentences:
+            current = _join_sentences(selected)
+            if len(current) >= 20 or len(selected) >= max_sentences + 1:
+                break
+        candidate = _join_sentences([*selected, sent])
+        if len(candidate) <= limit:
+            selected.append(sent)
+            continue
+        if not selected:
+            return _trim_long_sentence_at_clause(sent, limit)
+        break
+    return _ensure_terminal_punctuation(_join_sentences(selected))
+
+
+def _is_pipe_header_row(cells: list[str]) -> bool:
+    non_empty = [c.strip() for c in cells if c.strip()]
+    if not non_empty:
+        return True
+    hits = sum(1 for c in non_empty if _PIPE_HEADER_HINT_RE.match(c))
+    return hits >= max(1, (len(non_empty) + 1) // 2)
+
+
+def _format_table_row_spoken(cells: list[str]) -> str:
+    clean_cells = [c.strip().rstrip("：:") for c in cells if c and c.strip() and not _MD_HR_RE.match(c)]
+    if not clean_cells:
+        return ""
+    if len(clean_cells) == 1:
+        return clean_cells[0]
+    if len(clean_cells) == 2:
+        key, val = clean_cells
+        if _VALUE_START_RE.match(val):
+            return f"{key} {val}"
+        return f"{key}，{val}"
+    head = clean_cells[0]
+    rest = "，".join(clean_cells[1:3])
+    return f"{head}，{rest}"
+
+
+def _summarize_table_rows(rows: list[list[str]], *, max_chars: int) -> str:
+    """Condense table or '项目 · 数值' rows into one concise spoken sentence (never reciting full tables)."""
+    clauses = [_format_table_row_spoken(r) for r in rows]
+    clauses = [c for c in clauses if c]
+    if not clauses:
+        return ""
+    is_multi_col = any("，" in c for c in clauses[:3])
+    max_items = 2 if is_multi_col else 3
+    sep = "；" if is_multi_col else "，"
+    limit = max(60, int(max_chars))
+
+    picked: list[str] = []
+    for clause in clauses[:max_items]:
+        candidate = sep.join([*picked, clause])
+        if len(candidate) + 1 <= limit:
+            picked.append(clause)
+        elif not picked:
+            return _trim_long_sentence_at_clause(clause, limit)
+        else:
+            break
+    return _ensure_terminal_punctuation(sep.join(picked))
+
+
+def _has_terminal_end(text: str) -> bool:
+    s = text.strip()
+    if not s:
+        return False
+    return s[-1] in _SENTENCE_END_CHARS or (
+        len(s) >= 2 and s[-1] in _CLOSING_WRAP_CHARS and s[-2] in _SENTENCE_END_CHARS
+    )
+
+
+def _extract_spoken_summary(cleaned: str, *, max_chars: int, force_condense: bool) -> str:
+    """Extract natural, TTS-safe spoken Chinese directly from the original reply."""
+    limit = max(80, int(max_chars))
+    had_code_block = bool(_CODE_FENCE_RE.search(cleaned))
+    without_code = _CODE_BLOCK_RE.sub("\n", cleaned)
+    without_code = _UNCLOSED_CODE_BLOCK_RE.sub("\n", without_code)
+
+    raw_lines = without_code.splitlines()
+    dot_kv_total = sum(1 for ln in raw_lines if _DOT_KV_LINE_RE.match(ln.strip()))
+    saw_dot_header = any(_DOT_TABLE_HEADER_RE.search(ln.strip()) for ln in raw_lines)
+
+    prose_sentences: list[str] = []
+    subject_labels: list[str] = []
+    table_groups: list[list[list[str]]] = []
+    para_buf: list[str] = []
+
+    def _flush_paragraph() -> None:
+        if not para_buf:
+            return
+        merged = ""
+        for part in para_buf:
+            if not merged:
+                merged = part
+            elif _needs_space_between(merged, part):
+                merged = f"{merged} {part}"
+            else:
+                merged = f"{merged}{part}"
+        para_buf.clear()
+        merged = merged.strip()
+        if not merged:
+            return
+        if _GENERIC_LEADIN_RE.match(merged):
+            return
+        if merged.endswith(("：", ":")) and not any(ch in merged for ch in _SENTENCE_END_CHARS):
+            label = _TRAILING_LEADIN_SUFFIX_RE.sub("", merged).strip()
+            if label and not _GENERIC_LEADIN_RE.match(f"{label}："):
+                subject_labels.append(label)
+            return
+        if not _has_terminal_end(merged) and len(merged) <= 40:
+            if any(ch in merged for ch in _SENTENCE_END_CHARS):
+                parts = _split_sentences(merged)
+                for part in parts[:-1]:
+                    if not _GENERIC_LEADIN_RE.match(part):
+                        prose_sentences.append(part)
+                tail = parts[-1].strip()
+                if tail and not _GENERIC_LEADIN_RE.match(tail):
+                    subject_labels.append(tail)
+            else:
+                subject_labels.append(merged)
+            return
+        prose_sentences.extend(_split_sentences(merged))
+
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        stripped = raw_lines[i].strip()
+        if not stripped or _MD_HR_RE.match(stripped):
+            _flush_paragraph()
+            i += 1
+            continue
+
+        if _DOT_TABLE_HEADER_RE.search(stripped):
+            _flush_paragraph()
+            saw_dot_header = True
+            i += 1
+            continue
+
+        if _PIPE_TABLE_ROW_RE.match(stripped) or _PIPE_TABLE_SEP_RE.match(stripped):
+            _flush_paragraph()
+            block_rows: list[list[str]] = []
+            sep_index: int | None = None
+            while i < n:
+                cur = raw_lines[i].strip()
+                if _PIPE_TABLE_SEP_RE.match(cur):
+                    if sep_index is None:
+                        sep_index = len(block_rows)
+                    i += 1
+                    continue
+                if _PIPE_TABLE_ROW_RE.match(cur):
+                    inner = cur.strip("|")
+                    cells = [_clean_inline_markdown(c) for c in inner.split("|")]
+                    block_rows.append(cells)
+                    i += 1
+                    continue
+                break
+            if sep_index is not None and sep_index > 0:
+                block_rows = block_rows[sep_index:]
+            elif block_rows and _is_pipe_header_row(block_rows[0]):
+                block_rows = block_rows[1:]
+            if block_rows:
+                table_groups.append(block_rows)
+            continue
+
+        if _DOT_KV_LINE_RE.match(stripped) and (saw_dot_header or dot_kv_total >= 2):
+            _flush_paragraph()
+            kv_rows: list[list[str]] = []
+            while i < n:
+                cur = raw_lines[i].strip()
+                if not cur:
+                    i += 1
+                    break
+                if _DOT_TABLE_HEADER_RE.search(cur):
+                    i += 1
+                    continue
+                if _DOT_KV_LINE_RE.match(cur):
+                    parts = re.split(r"\s+·\s+", cur, maxsplit=1)
+                    kv_rows.append([_clean_inline_markdown(p) for p in parts])
+                    i += 1
+                    continue
+                break
+            if kv_rows:
+                table_groups.append(kv_rows)
+            continue
+
+        heading_match = _MD_HEADING_RE.match(stripped)
+        if heading_match:
+            _flush_paragraph()
+            heading_text = _clean_inline_markdown(heading_match.group(1))
+            if heading_text and not _GENERIC_LEADIN_RE.match(f"{heading_text}："):
+                subject_labels.append(heading_text)
+            i += 1
+            continue
+
+        unquoted = _MD_QUOTE_RE.sub("", stripped).strip()
+        is_list_item = bool(_MD_LIST_PREFIX_RE.match(unquoted))
+        item_text = _MD_LIST_PREFIX_RE.sub("", unquoted).strip() if is_list_item else unquoted
+        item_text = _clean_inline_markdown(item_text)
+        if not item_text:
+            i += 1
+            continue
+        if is_list_item:
+            _flush_paragraph()
+            prose_sentences.extend(_split_sentences(_ensure_terminal_punctuation(item_text)))
+        else:
+            para_buf.append(item_text)
+        i += 1
+
+    _flush_paragraph()
+
+    substantive_prose = [
+        s
+        for s in prose_sentences
+        if not _SHORT_FILLER_RE.match(s)
+        and not _GENERIC_LEADIN_RE.match(s)
+        and _has_terminal_end(s)
+        and len(s) >= 12
+    ]
+
+    if substantive_prose:
+        if not force_condense and not table_groups and not had_code_block:
+            joined_all = _join_sentences(prose_sentences)
+            if len(joined_all) <= limit:
+                return _ensure_terminal_punctuation(joined_all)
+        selected_prose = _select_spoken_sentences(prose_sentences, max_chars=limit, max_sentences=2)
+        if table_groups and len(selected_prose) < 25:
+            remaining_budget = limit - len(selected_prose)
+            if remaining_budget >= 40:
+                table_spoken = _summarize_table_rows(table_groups[0], max_chars=remaining_budget)
+                if table_spoken:
+                    return _join_sentences([selected_prose, table_spoken])
+        return selected_prose
+
+    if table_groups:
+        first_rows = table_groups[0]
+        label = next((lbl for lbl in subject_labels if lbl and not _SHORT_FILLER_RE.match(lbl)), "")
+        if label:
+            table_budget = max(60, limit - len(label) - 1)
+            table_spoken = _summarize_table_rows(first_rows, max_chars=table_budget)
+            if table_spoken:
+                return f"{label}，{table_spoken}"
+        table_spoken = _summarize_table_rows(first_rows, max_chars=limit)
+        if table_spoken:
+            return table_spoken
+
+    if prose_sentences:
+        return _select_spoken_sentences(prose_sentences, max_chars=limit, max_sentences=2)
+
+    if subject_labels:
+        return _select_spoken_sentences(
+            [_ensure_terminal_punctuation(lbl) for lbl in subject_labels],
+            max_chars=limit,
+            max_sentences=2,
+        )
+
+    if had_code_block:
+        return _SPOKEN_CODE_ONLY_NOTICE
+    return ""
+
+
 def sanitize_speaker_final_text(
     text: str,
     *,
     max_chars: int = DEFAULT_SPEAKER_MAX_REPLY_CHARS,
-    fallback_text: str = SPEAKER_LONG_REPLY_FALLBACK,
 ) -> str:
-    """Lightweight speaker safety net: replace overlong/table dumps with one clean sentence.
+    """Speaker safety net: extract concise, TTS-safe spoken text from the original reply.
 
-    Never truncates mid-sentence; concise normal spoken replies pass through unchanged.
+    - Concise normal spoken replies pass through unchanged.
+    - Strips Markdown, code fences, and table separator lines.
+    - Condenses Markdown tables / '项目 · 数值' blocks into natural speech instead of reading tables.
+    - Trims overlong replies to the leading 1-2 complete sentences within `max_chars` without
+      mid-sentence truncation.
+    - Never substitutes meta-notices telling the user to read chat history in AstrBot.
     """
     cleaned = strip_turn_control_markers(text)
     if not cleaned:
         return ""
-    if is_unsuitable_for_speaker_tts(cleaned, max_chars=max_chars):
-        return fallback_text
-    return cleaned
+    unsuitable = is_unsuitable_for_speaker_tts(cleaned, max_chars=max_chars)
+    if not unsuitable and not _MD_SYNTAX_DETECT_RE.search(cleaned):
+        return cleaned
+    return _extract_spoken_summary(cleaned, max_chars=max_chars, force_condense=unsuitable)
 
 
 def probe_http(url: str, *, timeout: float = 2.0) -> dict[str, Any]:

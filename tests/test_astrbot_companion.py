@@ -561,40 +561,158 @@ def test_webchat_session_is_not_suppressed_or_tagged() -> None:
     asyncio.run(_run())
 
 
-def test_speaker_final_safety_net_replaces_tables_and_overlong_without_mid_sentence_truncation() -> None:
-    """Overlong or '项目 · 数值' table replies become one clean spoken sentence, never truncated fragments."""
+def _assert_speaker_safe_spoken_text(text: str, *, max_chars: int = 240) -> None:
+    assert text.strip()
+    assert len(text) <= max_chars
+    for forbidden in ("AstrBot", "聊天记录", "不适合直接语音播报", "```", "| ---", "项目 · 数值", " · "):
+        assert forbidden not in text, f"unexpected token {forbidden!r} in {text!r}"
+    assert not text.endswith("...")
+    assert text[-1] in "。！？!?."
+
+
+def test_speaker_final_safety_net_extracts_spoken_text_from_tables_code_and_overlong() -> None:
+    """Overlong, code-block, or table replies are condensed from original content into natural speech."""
+    assert not hasattr(adapter, "SPEAKER_LONG_REPLY_FALLBACK")
+
+    # 1. '项目 · 数值' table reply -> spoken summary preserving real content
     table_reply = (
         "查完了。\n\nOpenRouter（酒馆调 Claude 用的那个）\n\n"
         "项目 · 数值\n\n总额度 · $10.00\n已消耗 · $10.0267\n剩余 · $0"
     )
     safe_table = adapter.sanitize_speaker_final_text(table_reply)
-    assert safe_table == adapter.SPEAKER_LONG_REPLY_FALLBACK
-    assert "项目 · 数值" not in safe_table
-    assert safe_table.endswith("。")
+    _assert_speaker_safe_spoken_text(safe_table)
+    assert "OpenRouter" in safe_table
+    assert "$10.00" in safe_table
+    assert "$0" in safe_table
 
+    # 2. Field incident: long "你觉得豆包怎么样" reply with Markdown bullets (>240 chars)
+    doubao_long = (
+        "豆包整体很适合日常问答和中文写作，语音交互也比较自然。不过复杂逻辑推理和长代码项目，还是 Claude 或 GPT 更稳一些。\n\n"
+        "具体特点：\n"
+        "- **日常体验好**：响应速度快，手机端和语音聊天很顺手，平时查资料写文案很省心，日常闲聊也很接地气。\n"
+        "- **门槛低**：普通用户基本直接就能用，日常高频轻任务性价比很高，几乎不需要折腾环境。\n"
+        "- **主要短板**：遇到多步骤严谨推理、复杂代码重构或冷门专业问题时，偶尔会自信胡说，需要自己核对。\n"
+        "- **使用建议**：日常聊天和轻量写作直接用豆包就行，涉及深度分析或大项目开发建议换更强的推理模型。"
+    )
+    assert adapter.is_unsuitable_for_speaker_tts(doubao_long, max_chars=240) is True
+    safe_doubao_long = adapter.sanitize_speaker_final_text(doubao_long, max_chars=240)
+    _assert_speaker_safe_spoken_text(safe_doubao_long, max_chars=240)
+    assert "豆包" in safe_doubao_long
+    assert "Claude" in safe_doubao_long
+    assert "**" not in safe_doubao_long
+    assert "主要短板" not in safe_doubao_long
+
+    # 2b. Short intro sentence + Markdown table preserves both intro and key values
+    short_intro_table = (
+        "帮你查好了，具体额度如下。\n\n"
+        "| 平台 | 剩余 |\n"
+        "| --- | --- |\n"
+        "| OpenRouter | $0 |\n"
+        "| DeepSeek | ¥12.5 |"
+    )
+    safe_intro_table = adapter.sanitize_speaker_final_text(short_intro_table)
+    _assert_speaker_safe_spoken_text(safe_intro_table)
+    assert "OpenRouter" in safe_intro_table
+    assert "$0" in safe_intro_table
+    assert "DeepSeek" in safe_intro_table
+
+    # 3. Field incident variant: prose + Markdown comparison table + summary
+    doubao_table = (
+        "豆包很适合日常问答和中文写作，响应快、语音交互也自然。\n\n"
+        "| 维度 | 豆包 | 对比建议 |\n"
+        "| --- | --- | --- |\n"
+        "| 日常问答 | 响应快、接地气 | 日常主力很合适 |\n"
+        "| 复杂推理 | 偶有幻觉 | 还是 Claude 更稳 |\n"
+        "| 编程调试 | 轻量脚本够用 | 大项目建议换强模型 |\n\n"
+        "总的来说，日常聊天用豆包很顺手，复杂推理还是 Claude 更稳。"
+    )
+    safe_doubao_table = adapter.sanitize_speaker_final_text(doubao_table, max_chars=240)
+    _assert_speaker_safe_spoken_text(safe_doubao_table, max_chars=240)
+    assert "豆包" in safe_doubao_table
+    assert "Claude" in safe_doubao_table
+    assert "|" not in safe_doubao_table
+    assert "轻量脚本够用" not in safe_doubao_table
+
+    # 4. Pure Markdown table (no prose) -> condense top rows without reciting entire table
+    pure_table = (
+        "| 模型 | 特点 | 适用场景 |\n"
+        "| --- | --- | --- |\n"
+        "| 豆包 | 语音自然、响应快 | 日常问答和中文写作 |\n"
+        "| Claude | 逻辑严谨、写代码稳 | 复杂推理和长项目 |\n"
+        "| DeepSeek | 性价比高 | 数学与代码辅助 |\n"
+        "| 第四行模型 | 仅用于验证不逐行念表 | 应被略过 |"
+    )
+    safe_pure_table = adapter.sanitize_speaker_final_text(pure_table, max_chars=240)
+    _assert_speaker_safe_spoken_text(safe_pure_table, max_chars=240)
+    assert "豆包" in safe_pure_table
+    assert "Claude" in safe_pure_table
+    assert "|" not in safe_pure_table
+    assert "第四行模型" not in safe_pure_table
+
+    # 5. Code block + prose -> strip fenced code block & backticks, keep spoken explanation
+    code_reply = (
+        "你可以用 `json.loads` 直接解析这段字符串。\n\n"
+        "```python\nimport json\ndata = json.loads(raw)\nprint(data)\n```\n\n"
+        "如果解析报错，通常是因为里面混了单引号。"
+    )
+    safe_code = adapter.sanitize_speaker_final_text(code_reply)
+    _assert_speaker_safe_spoken_text(safe_code)
+    assert "json.loads" in safe_code
+    assert "单引号" in safe_code
+    assert "import json" not in safe_code
+    assert "`" not in safe_code
+
+    # 6. Code-block-only edge case -> spoken reply without forbidden meta-phrases
+    code_only = "```python\ndef hello():\n    return 'world'\n```"
+    safe_code_only = adapter.sanitize_speaker_final_text(code_only)
+    _assert_speaker_safe_spoken_text(safe_code_only)
+
+    # 7. Overlong repeated prose -> keeps opening 1-2 complete sentences, never truncates mid-sentence
     long_dump = "一、日记忆：" + ("这是一段很长的数据库结构说明。" * 30)
     safe_long = adapter.sanitize_speaker_final_text(long_dump, max_chars=240)
-    assert safe_long == adapter.SPEAKER_LONG_REPLY_FALLBACK
-    assert not safe_long.endswith("...")
+    _assert_speaker_safe_spoken_text(safe_long, max_chars=240)
+    assert "一、日记忆" in safe_long
+    assert "数据库结构说明" in safe_long
 
+    # 8. Overlong single run-on sentence with commas -> clean clause-boundary ending
+    runon = "豆包日常聊天挺顺手，语音响应也很快，" * 20
+    safe_runon = adapter.sanitize_speaker_final_text(runon, max_chars=120)
+    _assert_speaker_safe_spoken_text(safe_runon, max_chars=120)
+    assert "豆包" in safe_runon
+
+    # 9. Short normal spoken reply passes through unchanged
     normal_short = "查不到，登录态已经失效。"
     assert adapter.sanitize_speaker_final_text(normal_short) == normal_short
 
-    # End-to-end through on_decorating_result on speaker session
+    # 10. End-to-end through on_decorating_result on speaker session
     star = plugin_main.LX04CompanionPlugin(
         plugin_main.Context(),
         config={"enable_speaker_system_prompt": True},
     )
-    ev = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot", message_id="msg-table")
 
     async def _run() -> None:
+        ev = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot", message_id="msg-table")
         await star.on_agent_begin(ev, SimpleNamespace())
         await star.on_agent_done(ev, SimpleNamespace(run_end_reason="completed"), None)
         res = ev.set_result(table_reply)
         await star.on_decorating_result(ev)
         out = res.get_plain_text()
-        assert adapter.SPEAKER_LONG_REPLY_FALLBACK in out
         assert adapter.TURN_COMPLETE_MARKER in out
-        assert "项目 · 数值" not in out
+        spoken = adapter.strip_turn_control_markers(out)
+        _assert_speaker_safe_spoken_text(spoken)
+        assert "OpenRouter" in spoken
+        assert "$10.00" in spoken
+
+        ev2 = _FakePlatformEvent(platform_name="aiocqhttp", platform_id="lx04_onebot", message_id="msg-doubao")
+        await star.on_agent_begin(ev2, SimpleNamespace())
+        await star.on_agent_done(ev2, SimpleNamespace(run_end_reason="completed"), None)
+        res2 = ev2.set_result(doubao_table)
+        await star.on_decorating_result(ev2)
+        out2 = res2.get_plain_text()
+        assert adapter.TURN_COMPLETE_MARKER in out2
+        spoken2 = adapter.strip_turn_control_markers(out2)
+        _assert_speaker_safe_spoken_text(spoken2)
+        assert "豆包" in spoken2
+        assert "Claude" in spoken2
 
     asyncio.run(_run())

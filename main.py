@@ -502,10 +502,11 @@ class LX04CompanionPlugin(Star):
           (never relies on `on_llm_response`, which AstrBot #10770 skips on tool-call steps).
         - While `agent_active` and `not final_ready`, clears the outgoing result so process talk
           never triggers Path B TTS or premature hangup.
-        - Once `final_ready` is True, runs the lightweight speaker safety net (replacing overlong
-          or table-style '项目 · 数值' dumps with a crisp single-sentence notice, never mid-sentence
-          truncation) and appends the strippable `[[LX04_TURN_COMPLETE]]` wire marker plus
-          `result.lx04_turn_complete = True`.
+        - Once `final_ready` is True, runs the speaker safety net (extracting concise, TTS-safe
+          spoken Chinese from the original reply — stripping Markdown/code blocks, condensing tables
+          or '项目 · 数值' blocks into natural speech, and keeping 1-2 complete sentences when
+          overlong without mid-sentence truncation) and appends the strippable
+          `[[LX04_TURN_COMPLETE]]` wire marker plus `result.lx04_turn_complete = True`.
         """
         if not self.is_speaker_session(event):
             return
