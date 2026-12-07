@@ -27,28 +27,56 @@ How it talks to the LX04 stack:
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from adapter import (
-    DEFAULT_SPEAKER_APK_BASE_URL,
-    DEFAULT_SPEAKER_MAX_REPLY_CHARS,
-    TURN_COMPLETE_MARKER,
-    SpeakerApkClient,
-    attach_turn_complete_marker,
-    chunk_tts_text,
-    emotion_hint_from_text,
-    list_builtin_skills,
-    load_plugin_local_config,
-    load_speaker_system_prompt,
-    normalize_speaker_apk_url,
-    normalize_speaker_orb_state,
-    probe_http,
-    push_orb_state,
-    sanitize_speaker_final_text,
-    strip_turn_control_markers,
-)
+# AstrBot imports this file as data.plugins.<name>.main from the AstrBot root,
+# so a bare `adapter` import fails unless the plugin directory is on sys.path.
+_PLUGIN_DIR = str(Path(__file__).resolve().parent)
+if _PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _PLUGIN_DIR)
+
+try:
+    from .adapter import (
+        DEFAULT_SPEAKER_APK_BASE_URL,
+        DEFAULT_SPEAKER_MAX_REPLY_CHARS,
+        TURN_COMPLETE_MARKER,
+        SpeakerApkClient,
+        attach_turn_complete_marker,
+        chunk_tts_text,
+        emotion_hint_from_text,
+        list_builtin_skills,
+        load_plugin_local_config,
+        load_speaker_system_prompt,
+        normalize_speaker_apk_url,
+        normalize_speaker_orb_state,
+        probe_http,
+        push_orb_state,
+        sanitize_speaker_final_text,
+        strip_turn_control_markers,
+    )
+except ImportError:  # loaded as a loose module (tests / direct path)
+    from adapter import (
+        DEFAULT_SPEAKER_APK_BASE_URL,
+        DEFAULT_SPEAKER_MAX_REPLY_CHARS,
+        TURN_COMPLETE_MARKER,
+        SpeakerApkClient,
+        attach_turn_complete_marker,
+        chunk_tts_text,
+        emotion_hint_from_text,
+        list_builtin_skills,
+        load_plugin_local_config,
+        load_speaker_system_prompt,
+        normalize_speaker_apk_url,
+        normalize_speaker_orb_state,
+        probe_http,
+        push_orb_state,
+        sanitize_speaker_final_text,
+        strip_turn_control_markers,
+    )
 
 try:
     from astrbot.api import logger as _astrbot_logger
